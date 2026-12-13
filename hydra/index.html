@@ -24,37 +24,136 @@
     font:17px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#ece9e2}
   #carga .c{text-align:center}
   #carga h1{font-size:46px;letter-spacing:.16em;font-weight:600;margin:0 0 26px}
-  #carga button{font:600 22px system-ui,sans-serif;letter-spacing:.06em;padding:16px 46px;border:0;border-radius:12px;
-    background:#3a3c40;color:#888}
+  #carga .slot{height:62px;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .pb{width:min(280px,70vw);height:4px;border-radius:2px;background:#2a2c30;overflow:hidden}
+  .pb i{display:block;height:100%;width:0;background:#d9c7a0;border-radius:2px;transition:width .15s linear}
+  #carga .slot{min-height:62px;height:auto}
+  .tenta{font:600 16px system-ui,sans-serif;margin-top:12px;padding:9px 22px;border:0;border-radius:10px;
+    background:#d9c7a0;color:#1a1814;cursor:pointer}
+  .pb.ind i{width:35%;animation:hxind 1.4s ease-in-out infinite}
+  @keyframes hxind{0%{margin-left:-35%}100%{margin-left:100%}}
+  .pt{margin-top:12px;font:14px system-ui,-apple-system,"Segoe UI",sans-serif;color:#8a8780;letter-spacing:.04em;
+    font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
-<div id="carga"><div class="c"><h1>HYDRA</h1><button disabled>Loading…</button></div></div>
+<div id="carga"><div class="c"><h1>HYDRA</h1>
+  <div class="slot"><div class="pb ind" id="pb"><i id="pb-f"></i></div><div class="pt" id="pb-t">Loading…</div></div>
+</div></div>
 <iframe id="peca" src="about:blank" allow="autoplay; fullscreen; xr-spatial-tracking" title="HYDRA"></iframe>
 <script>
 (() => {
   // limpeza: quem abriu antes a pagina do Quest nesta mesma pasta tem um service worker e uma copia guardada
   // (90 MB) que respondem no lugar do site. Remove os dois.
-  try {
-    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-      navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
-    }
-    if (window.caches && caches.keys) {
-      caches.keys().then(ks => ks.filter(k => k.indexOf('hydra-') === 0).forEach(k => caches.delete(k))).catch(() => {});
-    }
-  } catch (e) {}
+  // (o service worker novo, hydra-fx.js, fica: ele corrige respostas vazias da rede do GitHub; veja o arquivo)
+  const limpeza = (async () => {
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+        const rs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(rs.map(r => {
+          const s = r.active || r.waiting || r.installing;
+          return (s && /hydra-fx\.js$/.test(s.scriptURL)) ? null : r.unregister();
+        }));
+      }
+      if (window.caches && caches.keys) {
+        const ks = await caches.keys();
+        await Promise.all(ks.filter(k => k.indexOf('hydra-') === 0).map(k => caches.delete(k)));
+      }
+    } catch (e) {}
+  })();
+
+  // registra o hydra-fx.js e espera ele assumir esta pagina, para que TODO arquivo da peca passe por ele
+  async function prepararSW() {
+    await limpeza;
+    if (!('serviceWorker' in navigator)) return;
+    try {
+      await navigator.serviceWorker.register('hydra-fx.js', { scope: './' });
+      if (!navigator.serviceWorker.controller) {
+        await Promise.race([
+          new Promise(ok => navigator.serviceWorker.addEventListener('controllerchange', ok, { once: true })),
+          new Promise(ok => setTimeout(ok, 5000))          // nao assumiu a tempo: segue sem ele
+        ]);
+      }
+    } catch (e) {}
+  }
 
   const fr = document.getElementById('peca');
   const carga = document.getElementById('carga');
   // ?leve = sem sombras em tempo real (computador fraco)
-  fr.src = '04_BUILD/index.html?semaviso' + (/[?&]leve\b/.test(location.search) ? '&lite' : '');
+  const DESTINO = '04_BUILD/index.html?semaviso' + (/[?&]leve\b/.test(location.search) ? '&lite' : '');
   const SENS = 0.0042;                 // rad por pixel arrastado
   const PITCH_MAX = 1.25;              // ~72 graus para cima/baixo
   const head = { yaw: 0, pitch: 0, tyaw: 0, tpitch: 0 };
   let W, D, H, pronto = false, iniciado = false;
 
+  // ---- barra de progresso (real): bytes ja baixados pela peca / bytes da lista precache.json --------------
+  // (o audio fica fora da conta: carrega por conta propria). Nao toca na peca; so le o que o iframe ja baixou.
+  const BASE = location.pathname.replace(/[^/]*$/, '');     // ex.: /hydra/
+  const prog = { pronto: false };
+  let tabela = null, totalB = 0, falhou = false, alvo = 0, mostra = 0, ultMud = Date.now();
+  prepararSW().then(() => {
+    fr.src = DESTINO;                                        // so agora a peca comeca a carregar
+    return fetch('precache.json');
+  }).then(r => r.ok ? r.json() : Promise.reject()).then(j => {
+    const t = {}; let tot = 0;
+    (j.files || []).forEach(f => { if (/^03_MIDIA\/audio\//.test(f.p)) return; t[f.p] = f.size; tot += f.size; });
+    if (tot > 0) { tabela = t; totalB = tot; }
+  }).catch(() => {});                                        // sem lista: barra "indeterminada"
+
+  const docs = () => (D && D.getElementById ? [document, D] : [document]);
+  function lerFrac() {
+    if (!tabela) return null;
+    let ents;
+    try {
+      const w = fr.contentWindow; if (!w || !w.performance) return null;
+      try { w.performance.setResourceTimingBufferSize(3000); } catch (e) {}
+      ents = w.performance.getEntriesByType('resource');
+    } catch (e) { return null; }
+    const vistos = {}; let b = 0;
+    for (const e of ents) {
+      let p; try { p = decodeURIComponent(new URL(e.name).pathname); } catch (x) { continue; }
+      if (p.indexOf(BASE) !== 0) continue;
+      const k = p.slice(BASE.length);
+      if (tabela[k] != null && !vistos[k]) { vistos[k] = 1; b += tabela[k]; }
+    }
+    return b / totalB;
+  }
+  function pinta() {
+    const ind = !tabela && !prog.pronto;
+    const pct = Math.round((prog.pronto ? 1 : mostra) * 100);
+    const msg = ind ? 'Loading…'
+      : (!prog.pronto && Date.now() - ultMud > 40000) ? 'Loading ' + pct + '% · still working'
+      : 'Loading ' + pct + '%';
+    docs().forEach(doc => {
+      const b = doc.getElementById('pb'); if (!b) return;
+      b.classList.toggle('ind', ind);
+      if (!ind) doc.getElementById('pb-f').style.width = pct + '%';
+      doc.getElementById('pb-t').textContent = msg;
+    });
+  }
+  function falha() {
+    if (falhou) return; falhou = true;
+    docs().forEach(doc => {
+      const s = doc.querySelector('.slot'); if (!s) return;
+      s.innerHTML = '<div class="pt" style="margin:0">Could not load the piece.</div><button class="tenta" id="hx-retry">Try again</button>';
+      doc.getElementById('hx-retry').onclick = () => location.reload();
+    });
+  }
+  setInterval(() => {
+    if (falhou) return;
+    let bt = ''; try { bt = fr.contentDocument.getElementById('boot').textContent; } catch (e) {}
+    if (/^n[ãa]o consegui/i.test(bt)) return falha();       // a peca desistiu (ex.: atlas.json nao veio)
+    if (tabela && !prog.pronto && Date.now() - ultMud > 120000) return falha();   // 2 min sem baixar nada novo: travou
+    if (!prog.pronto) {
+      const f = lerFrac();
+      if (f != null && Math.min(f, 0.97) > alvo) { alvo = Math.min(f, 0.97); ultMud = Date.now(); }
+      mostra += (alvo - mostra) * 0.25; if (alvo - mostra < 0.0005) mostra = alvo;
+    } else mostra = 1;
+    pinta();
+  }, 120);
+
   const CSS = `
-    #loc,#reg,#tr,#rev,#snd,#maplab,#est,#ff,#vo,#VRButton,#boot,.hud{display:none!important}
+    #loc,#reg,#tr,#rev,#snd,#maplab,#est,#ff,#vo,#VRButton,#boot,#err,.hud{display:none!important}
     canvas#gl{cursor:grab;touch-action:none}
     canvas#gl.arrasta{cursor:grabbing}
     #hx-ov{position:fixed;inset:0;z-index:99990;display:flex;align-items:center;justify-content:center;
@@ -63,7 +162,15 @@
     #hx-ov h1{font-size:46px;letter-spacing:.16em;font-weight:600;margin:0 0 26px}
     #hx-go{font:600 22px system-ui,sans-serif;letter-spacing:.06em;padding:16px 46px;border:0;border-radius:12px;
       background:#d9c7a0;color:#1a1814;cursor:pointer}
-    #hx-go:disabled{background:#3a3c40;color:#888;cursor:default}
+    #hx-ov .slot{min-height:62px;display:flex;flex-direction:column;align-items:center;justify-content:center}
+    #hx-ov .pb{width:min(280px,70vw);height:4px;border-radius:2px;background:#2a2c30;overflow:hidden}
+    #hx-ov .pb i{display:block;height:100%;width:0;background:#d9c7a0;border-radius:2px;transition:width .15s linear}
+    #hx-ov .pb.ind i{width:35%;animation:hxind 1.4s ease-in-out infinite}
+    @keyframes hxind{0%{margin-left:-35%}100%{margin-left:100%}}
+    #hx-ov .pt{margin-top:12px;font:14px system-ui,-apple-system,"Segoe UI",sans-serif;color:#8a8780;letter-spacing:.04em;
+      font-variant-numeric:tabular-nums}
+    #hx-ov .tenta{font:600 16px system-ui,sans-serif;margin-top:12px;padding:9px 22px;border:0;border-radius:10px;
+      background:#d9c7a0;color:#1a1814;cursor:pointer}
     #hx-bar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:99980;display:flex;gap:8px;
       opacity:0;transition:opacity .35s;pointer-events:none}
     body.hx-mexe #hx-bar{opacity:1;pointer-events:auto}
@@ -145,21 +252,31 @@
     const ov = el('div', { id: 'hx-ov' }, `
       <div class="c">
         <h1>HYDRA</h1>
-        <button id="hx-go" disabled>Loading…</button>
+        <div class="slot"><div class="pb" id="pb"><i id="pb-f"></i></div><div class="pt" id="pb-t">Loading…</div></div>
       </div>`);
     D.body.appendChild(ov);
-    const go = D.getElementById('hx-go');
+    pinta();                       // a barra ja entra no ponto em que a da pagina estava
     (function espera() {
-      if (D.getElementById('boot').classList.contains('gone')) { go.disabled = false; go.textContent = 'Start'; pronto = true; }
+      if (falhou) return;
+      if (D.getElementById('boot').classList.contains('gone')) {
+        prog.pronto = true; pinta();                       // 100% por um instante, depois o botao
+        setTimeout(() => {
+          if (falhou) return;
+          const slot = ov.querySelector('.slot');
+          slot.innerHTML = '<button id="hx-go">Start</button>';
+          const go = D.getElementById('hx-go');
+          go.onclick = e => {
+            e.stopPropagation(); if (!pronto) return;
+            ov.remove(); iniciado = true;
+            H.startSound(true);
+            const dica = el('div', { id: 'hx-dica' }, 'Press and hold to look around'); D.body.appendChild(dica);
+            setTimeout(() => { dica.style.opacity = '0'; setTimeout(() => dica.remove(), 1200); }, 4000);
+          };
+          pronto = true;
+        }, 350);
+      }
       else W.setTimeout(espera, 250);
     })();
-    go.onclick = e => {
-      e.stopPropagation(); if (!pronto) return;
-      ov.remove(); iniciado = true;
-      H.startSound(true);
-      const dica = el('div', { id: 'hx-dica' }, 'Press and hold to look around'); D.body.appendChild(dica);
-      setTimeout(() => { dica.style.opacity = '0'; setTimeout(() => dica.remove(), 1200); }, 4000);
-    };
     window.HX = { head, H };   // para diagnostico
 
     // so agora, com tudo desligado e a tela de inicio no lugar, o iframe pode aparecer
