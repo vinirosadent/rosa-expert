@@ -63,6 +63,7 @@
   .pl-e .t{font:400 18.5px/1.38 var(--font-serif);color:var(--text-strong);transition:color .25s}
   .pl-e .m{margin-top:5px;font:italic 14px var(--font-serif);color:var(--text-muted)}
   .pl-e .sp{font:700 10px var(--font-sans);letter-spacing:.08em;text-transform:uppercase;color:var(--orange-600);font-style:normal;margin-left:10px}
+  .pl-e .ln{font:600 12px var(--font-sans);color:var(--lc);margin-left:10px}
   .pl-e .go{display:inline-block;align-self:start;height:22px;padding-top:4px;text-align:center;font:600 18px/1 var(--font-sans);color:var(--border-strong);transition:transform .25s,color .25s}
   .pl-e:hover .t{color:var(--blue-700)}
   .pl-e:hover .go{color:var(--orange-500);transform:translateX(4px)}
@@ -298,13 +299,13 @@ function matches(p) {
   return true;
 }
 
-function rowHTML(p) {
+function rowHTML(p, showLine) {
   const i = PUBS.indexOf(p), L = pubLink(p);
   return `<div class="pl-e" data-i="${i}" role="button" tabindex="0" aria-expanded="false">
     <span class="y">${p.year}</span>
     <div>
       <div class="t">${p.title}</div>
-      <div class="m">${p.venue}${p.spotlight ? '<span class="sp">Spotlight</span>' : ''}</div>
+      <div class="m">${p.venue}${showLine ? `<span class="ln" style="--lc:${LINE_COLOR[p.category]}">${catTone(p.category).label}</span>` : ''}${p.spotlight ? '<span class="sp">Spotlight</span>' : ''}</div>
       <div class="more"><div>
         ${p.authors ? `<div class="au">${authorsHTML(p.authors)}</div>` : ''}
         <div class="acts">
@@ -331,14 +332,20 @@ function renderList(animate) {
       a.classList.toggle('on', k === st.line);
       a.classList.toggle('off', k !== '' && !byLine[k].length);
     });
-    list.innerHTML = LINES.filter(k => !st.line || k === st.line).map(k => {
+    // "All" is one list by year, each row naming its line. Grouped by line, it
+    // opened with the whole Biomaterials section and looked like that filter.
+    const all = PUBS.filter(p => LINES.includes(p.category) && matches(p)).sort((a, z) => z.year - a.year);
+    list.innerHTML = !st.line ? (n = all.length, !n ? '' : `<section class="pl-line">
+        <div class="pl-lh"><h2>All publications</h2></div>
+        ${all.map(p => rowHTML(p, true)).join('')}
+      </section>`) : LINES.filter(k => k === st.line).map(k => {
       const ps = byLine[k];
       n += ps.length;
       if (!ps.length) return '';
       return `<section class="pl-line" id="line-${k}" style="--lc:${LINE_COLOR[k]}">
         <div class="pl-lh"><div class="kick">Research line</div><h2>${catTone(k).label}</h2></div>
         ${LINE_INTRO[k] ? `<p class="pl-intro">${LINE_INTRO[k]}</p>` : ''}
-        ${ps.map(rowHTML).join('')}
+        ${ps.map(p => rowHTML(p)).join('')}
       </section>`;
     }).join('');
     $('pl-empty').style.display = n ? 'none' : 'block';
